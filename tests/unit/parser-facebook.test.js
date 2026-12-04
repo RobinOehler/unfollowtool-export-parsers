@@ -1,4 +1,6 @@
 'use strict';
+// UT_PERF_FACTOR=2 loosens the timing limits on a slow or busy machine (battery, heavy load).
+const PERF = Number(process.env.UT_PERF_FACTOR) || 1;
 /*
  * Unit tests for src/parsers/facebook.js.
  * Fixtures: tests/fixtures/facebook (regenerate with `node tests/fixtures/facebook/generate.js`);
@@ -229,6 +231,47 @@ test('German HTML dates', async () => {
   ]);
 });
 
+// Assumed markup (no real HTML export has been seen, see tests/fixtures/facebook/generate.js): the known classes on
+// other tags. Both variants must give exactly what the known <div> markup gives.
+for (const variant of ['fb_2025_html_semantic.zip', 'fb_2025_html_h2.zip']) {
+  test(`HTML export with names in <h2> (${variant}): same names, counts and dates as fb_2025_html.zip`, async () => {
+    const base = await fb.parse(await fileSetFor('fb_2025_html.zip'));
+    const r = await fb.parse(await fileSetFor(variant));
+    assert.deepEqual(Object.keys(r.lists), Object.keys(base.lists));
+    for (const list of Object.keys(base.lists)) {
+      assert.deepEqual(r.lists[list], base.lists[list], list);
+      assert.ok(r.lists[list].length > 0, list);
+      for (const e of r.lists[list]) {
+        assert.equal(fb._internal.parseHtmlDate(e.name), null, `a date became a name: ${e.name}`);
+        assert.ok(e.ts !== null, `${list}: ${e.name} has its date`);
+      }
+    }
+    assert.deepEqual(r.warnings, base.warnings);
+  });
+}
+
+test('parseHtmlList: name and date by class on any tag, void and unclosed elements are harmless', () => {
+  const p = fb._internal.parseHtmlList;
+  const at = new Date(2023, 10, 14, 22, 13, 20).getTime();
+  // rows on <li> and <tr>, upper-case tags, a classed <img> before the name
+  assert.deepEqual(p('<ul><li class="_a6-g"><img class="_a6-h" src="x"><SPAN class="_a6-h">Anna <b>Schmidt</b></SPAN><time class="_a6-o">Nov 14, 2023 10:13:20 pm</time></li></ul>'),
+    [{ name: 'Anna Schmidt', ts: at }]);
+  assert.deepEqual(p('<table><tr class="x _a6-g"><td class="_a6-h">Ben</td><td class="_a6-o">Nov 14, 2023 10:13:20 pm</td></tr><tr class="_a6-g"><td class="_a6-h">Cleo</td></tr></table>'),
+    [{ name: 'Ben', ts: at }, { name: 'Cleo', ts: null }]);
+  // an unclosed name element reads to the end of its row, never into the next row
+  assert.deepEqual(p('<section class="_a6-g"><h2 class="_a6-h">Dana<section class="_a6-g"><h2 class="_a6-h">Eli</h2></section>'),
+    [{ name: 'Dana', ts: null }, { name: 'Eli', ts: null }]);
+  // unknown markup without the known classes is still not read
+  assert.deepEqual(p('<table><tr><td>Anna Schmidt</td></tr></table>'), []);
+  assert.deepEqual(p('<section><h2>Anna Schmidt</h2></section>'), []);
+});
+
+test('unknown HTML markup still ends in HTML_EXPORT_UNSUPPORTED', async () => {
+  await rejectsWith(fb.parse(await fileSetFor('fb_html_unknown_markup.zip')), 'HTML_EXPORT_UNSUPPORTED', {});
+  await rejectsWith(fb.parse(fileSetFromMap({ 'connections/friends/your_friends.html': '<html><body><section><h2>Anna</h2></section></body></html>' })),
+    'HTML_EXPORT_UNSUPPORTED', {});
+});
+
 test('parseHtmlDate formats', () => {
   const p = fb._internal.parseHtmlDate;
   const at = (...a) => new Date(...a).getTime();
@@ -374,5 +417,5 @@ test('100k entries: parse + views < 1.5 s', async () => {
   const ms = Number(process.hrtime.bigint() - t) / 1e6;
   assert.equal(viewById(views, 'notFollowingBack').entries.length, 49_998);
   assert.equal(viewById(views, 'mutual').entries.length, 50_000);
-  assert.ok(ms < 1500, `took ${ms.toFixed(0)} ms`);
+  assert.ok(ms < 1500 * PERF, `took ${ms.toFixed(0)} ms`);
 });

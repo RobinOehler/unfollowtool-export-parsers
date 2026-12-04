@@ -113,6 +113,58 @@
       "followers": 4
     }
   },
+  "fb_2025_html_semantic.zip": {
+    "detect": "high",
+    "primary": "notFollowingBack",
+    "views": {
+      "notFollowingBack": [
+        "Some Brand Page",
+        "Local Bakery",
+        "<img src=x onerror=alert(1)>",
+        "javascript:alert(1)",
+        "=HYPERLINK(\"http://evil.example\",\"x\")"
+      ],
+      "fans": [
+        "Fan Only"
+      ],
+      "mutual": [
+        "Anna Schmidt",
+        "Famous Person",
+        "Random Follower"
+      ],
+      "friends": 9,
+      "removedFriends": 1,
+      "sentRequests": 1,
+      "following": 9,
+      "followers": 4
+    }
+  },
+  "fb_2025_html_h2.zip": {
+    "detect": "high",
+    "primary": "notFollowingBack",
+    "views": {
+      "notFollowingBack": [
+        "Some Brand Page",
+        "Local Bakery",
+        "<img src=x onerror=alert(1)>",
+        "javascript:alert(1)",
+        "=HYPERLINK(\"http://evil.example\",\"x\")"
+      ],
+      "fans": [
+        "Fan Only"
+      ],
+      "mutual": [
+        "Anna Schmidt",
+        "Famous Person",
+        "Random Follower"
+      ],
+      "friends": 9,
+      "removedFriends": 1,
+      "sentRequests": 1,
+      "following": 9,
+      "followers": 4
+    }
+  },
   "fb_2021_json.zip": {
     "detect": "high",
     "owner": "100004242424242",

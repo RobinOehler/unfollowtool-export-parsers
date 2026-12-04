@@ -161,7 +161,8 @@
     "error": {
       "code": "MISSING_LIST",
       "params": {
-        "list": "followers"
+        "list": "followers",
+        "reason": "partialExport"
       }
     }
   },
@@ -171,7 +172,8 @@
     "error": {
       "code": "MISSING_LIST",
       "params": {
-        "list": "following"
+        "list": "following",
+        "reason": "partialExport"
       }
     }
   },
@@ -302,6 +304,68 @@
     "warnings": [],
     "detectMin": 0.85,
     "format": "txt"
+  },
+  {
+    "file": "txt_spanish.zip",
+    "kind": "zip",
+    "counts": {
+      "followers": 5,
+      "following": 6,
+      "notFollowingBack": 3,
+      "fans": 2,
+      "mutual": 3
+    },
+    "owner": null,
+    "warnings": [],
+    "detectMin": 0.85,
+    "format": "txt"
+  },
+  {
+    "file": "txt_french.zip",
+    "kind": "zip",
+    "counts": {
+      "followers": 5,
+      "following": 6,
+      "notFollowingBack": 3,
+      "fans": 2,
+      "mutual": 3
+    },
+    "owner": null,
+    "warnings": [],
+    "detectMin": 0.85,
+    "format": "txt"
+  },
+  {
+    "file": "txt_full_one_name_unknown.zip",
+    "kind": "zip",
+    "error": {
+      "code": "MISSING_LIST",
+      "params": {
+        "list": "following",
+        "reason": "txtNames"
+      }
+    },
+    "detectMin": 0.6
+  },
+  {
+    "file": "txt_full_no_name_known.zip",
+    "kind": "zip",
+    "error": {
+      "code": "MISSING_LIST",
+      "params": {
+        "list": "followers",
+        "reason": "txtNames"
+      }
+    }
+  },
+  {
+    "file": "txt_many_unrelated.zip",
+    "kind": "zip",
+    "error": {
+      "code": "NO_RELEVANT_FILES",
+      "params": {}
+    },
+    "detectMax": 0.05
   },
   {
     "file": "txt_unknown_labels.zip",

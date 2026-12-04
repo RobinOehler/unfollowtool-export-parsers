@@ -1,4 +1,6 @@
 'use strict';
+// UT_PERF_FACTOR=2 loosens the timing limits on a slow or busy machine (battery, heavy load).
+const PERF = Number(process.env.UT_PERF_FACTOR) || 1;
 // Unit tests for src/parsers/tiktok.js
 // Fixtures + expectations: tests/fixtures/tiktok (regenerate with `node tests/fixtures/tiktok/generate.js`).
 const test = require('node:test');
@@ -179,7 +181,39 @@ test('lists as bare arrays and deep-nested unknown sections are found', async ()
 
 test('an unrelated "List" array never counts as a follower list', async () => {
   const doc = { 'Your Activity': { Following: { Following: [{ UserName: 'b' }] }, 'Block List': { List: [] } } };
-  await expectError(tiktok.parse(fileSetFromMap({ 'user_data_tiktok.json': JSON.stringify(doc) })), 'MISSING_LIST', { list: 'followers' });
+  // One list in TikTok's JSON file and not the other: requested with only some of the data (reason partialExport).
+  await expectError(tiktok.parse(fileSetFromMap({ 'user_data_tiktok.json': JSON.stringify(doc) })), 'MISSING_LIST',
+    { list: 'followers', reason: 'partialExport' });
+});
+
+test('MISSING_LIST reasons: a few hand-picked TXT files get none, a complete TXT download gets txtNames', async () => {
+  const txt = (u) => `Date: 2023-01-01 00:00:00 UTC\nUsername: ${u}\n`;
+  const filler = (n) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`Activity/Other ${i + 1}.txt`, 'Date: 2023-01-01 00:00:00 UTC\nValue: x\n']));
+  // Only Following.txt plus one unrelated file: params stay exactly { list } so that a caller (unfollowtool.com) can add "looseFiles"
+  // (and with it the "Add the missing file" button).
+  await expectError(tiktok.parse(fileSetFromMap({ 'Following.txt': txt('b'), 'Searches.txt': 'Date: 2023-01-01 00:00:00 UTC\nSearch Term: cats\n' })),
+    'MISSING_LIST', { list: 'followers' });
+  await expectError(tiktok.parse(fileSetFromMap({ 'Follower.txt': txt('a') })), 'MISSING_LIST', { list: 'following' });
+  // 7 .txt files are still "a few", 8 are a complete download.
+  await expectError(tiktok.parse(fileSetFromMap({ 'Following.txt': txt('b'), ...filler(6) })), 'MISSING_LIST', { list: 'followers' });
+  await expectError(tiktok.parse(fileSetFromMap({ 'Following.txt': txt('b'), ...filler(7) })), 'MISSING_LIST',
+    { list: 'followers', reason: 'txtNames' });
+  // No list recognized: only a TikTok marker (path or one of the untranslated file names) makes it a TikTok download.
+  await expectError(tiktok.parse(fileSetFromMap({ ...filler(8) })), 'NO_RELEVANT_FILES');
+  await expectError(tiktok.parse(fileSetFromMap({ ...filler(7), 'Activity/Hashtag.txt': 'x' })), 'MISSING_LIST',
+    { list: 'followers', reason: 'txtNames' });
+  await expectError(tiktok.parse(fileSetFromMap(Object.fromEntries(Object.entries(filler(8)).map(([k, v]) => ['TikTok_Data_1/' + k, v])))),
+    'MISSING_LIST', { list: 'followers', reason: 'txtNames' });
+  await expectError(tiktok.parse(fileSetFromMap({ ...filler(6), 'Activity/Hashtag.txt': 'x' })), 'NO_RELEVANT_FILES');
+  // Another platform's export with many text files is still that platform's export.
+  await expectError(tiktok.parse(fileSetFromMap({ ...filler(8), 'Activity/Stickers.txt': 'x', 'connections/followers_and_following/following.json': '{}' })),
+    'WRONG_PLATFORM', { platform: 'instagram' });
+});
+
+test('a list file with an unknown name is never guessed from its content (a block list has the same shape)', async () => {
+  const fileSet = await fileSetFromZip(path.join(FIX, 'txt_full_no_name_known.zip'));
+  assert.ok(fileSet.paths.some((p) => /bloqueados/.test(p)));
+  await expectError(tiktok.parse(fileSet), 'MISSING_LIST', { list: 'followers', reason: 'txtNames' });
 });
 
 test('dates: Safari-safe UTC parsing, epochs and invalid values', () => {
@@ -293,7 +327,7 @@ test('100k entries: parse + views under 1.5 s (JSON and TXT)', async () => {
   const jsonMs = performance.now() - t0;
   assert.equal(v[0].entries.length, N / 2);
   assert.equal(v[2].entries.length, N / 2);
-  assert.ok(jsonMs < 1500, `JSON took ${jsonMs.toFixed(0)} ms`);
+  assert.ok(jsonMs < 1500 * PERF, `JSON took ${jsonMs.toFixed(0)} ms`);
 
   const txt = (list) => list.map((e) => `Date: ${e.Date} UTC\nUsername: ${e.UserName}\n`).join('\n');
   t0 = performance.now();
@@ -301,5 +335,31 @@ test('100k entries: parse + views under 1.5 s (JSON and TXT)', async () => {
   tiktok.views(r2);
   const txtMs = performance.now() - t0;
   assert.equal(r2.lists.following.length, N);
-  assert.ok(txtMs < 1500, `TXT took ${txtMs.toFixed(0)} ms`);
+  assert.ok(txtMs < 1500 * PERF, `TXT took ${txtMs.toFixed(0)} ms`);
+});
+
+test('localized TXT names: Indonesian (confirmed) and other big TikTok languages', () => {
+  const { txtListOf } = tiktok._internal;
+  assert.equal(txtListOf('TikTok/Profil dan Pengaturan/Pengikut.txt'), 'followers');
+  assert.equal(txtListOf('TikTok/Profil dan Pengaturan/Mengikuti.txt'), 'following');
+  assert.equal(txtListOf('Takipçiler.txt'), 'followers');
+  assert.equal(txtListOf('Takip Edilenler.txt'), 'following');
+  assert.equal(txtListOf('TikTok/Profil dan Pengaturan/Tayangan Profil.txt'), null);
+});
+
+test('localized TXT names confirmed by error reports: Spanish Seguidor.txt, French Suivis.txt', async () => {
+  const { txtListOf } = tiktok._internal;
+  assert.equal(txtListOf('x/Seguidor.txt'), 'followers');
+  assert.equal(txtListOf('x/Siguiendo.txt'), 'following');
+  assert.equal(txtListOf('x/Suivis.txt'), 'following');
+  assert.equal(txtListOf('x/Follower.txt'), 'followers');
+  assert.equal(txtListOf('x/Seguidor_2.txt'), 'followers');
+  // Portuguese is expected to work through "seguidor" + "seguindo" (not confirmed by a report).
+  assert.equal(txtListOf('x/Seguindo.txt'), 'following');
+  for (const fixture of ['txt_spanish.zip', 'txt_french.zip']) {
+    const r = await tiktok.parse(await fileSetFromZip(path.join(FIX, fixture)));
+    assert.deepEqual(r.lists.followers.map((e) => e.key).sort(), ['alice.m', 'bob_22', 'carol', 'dave.k', 'mia_fit'], fixture);
+    assert.equal(r.lists.following.length, 6, fixture);
+    assert.ok(r.lists.following.every((e) => Number.isFinite(e.ts)), fixture + ': dates read through the localized label');
+  }
 });

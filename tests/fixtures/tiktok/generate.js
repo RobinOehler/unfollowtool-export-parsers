@@ -168,12 +168,13 @@ add('json_fanslist_null.zip', 'zip', {
 
 add('json_missing_follower_section.zip', 'zip', {
   'user_data_tiktok.json': JSON.stringify({ 'Profile And Settings': { Following: { Following: FOLLOWS }, 'Profile Info': { ProfileMap: PROFILE_MAP } } })
-}, { error: { code: 'MISSING_LIST', params: { list: 'followers' } } });
+}, { error: { code: 'MISSING_LIST', params: { list: 'followers', reason: 'partialExport' } } });
 
-// Export requested without "Profile and Settings": only activity data
+// Export requested without "Profile and Settings": only activity data (reason partialExport: the tool then asks for
+// a new download with "All data")
 add('json_no_lists.zip', 'zip', {
   'TikTok_Data_1758000000/user_data_tiktok.json': JSON.stringify({ 'Your Activity': { 'Watch History': WATCH, Searches: { SearchList: [] } } })
-}, { error: { code: 'MISSING_LIST', params: { list: 'following' } } });
+}, { error: { code: 'MISSING_LIST', params: { list: 'following', reason: 'partialExport' } } });
 
 add('json_truncated.zip', 'zip', {
   'user_data_tiktok.json': JSON.stringify(DOC_PROFILE_AND_SETTINGS).slice(0, 300)
@@ -223,6 +224,43 @@ add('txt_dutch.zip', 'zip', {
   'TikTok_Data_1758000000/Profiel/Volger.txt': txtList(FOLLOWERS, 8, { dateLabel: 'Datum', userLabel: 'Gebruikersnaam' }),
   'TikTok_Data_1758000000/Profiel/Volgend.txt': txtList(FOLLOWING, 9, { dateLabel: 'Datum', userLabel: 'Gebruikersnaam' })
 }, ok({ detectMin: 0.85, format: 'txt' }));
+
+// Spanish and French app language. Built from the file names in two error reports (2026-11-15 es: Seguidor.txt,
+// Siguiendo.txt; 2026-11-25 fr: Follower.txt, Suivis.txt). Folder name, labels and date format are ASSUMED, no real
+// file has been seen: replace with an anonymized sample when one exists.
+add('txt_spanish.zip', 'zip', {
+  'Perfil/Seguidor.txt': txtList(FOLLOWERS, 8, { dateLabel: 'Fecha', userLabel: 'Nombre de usuario' }),
+  'Perfil/Siguiendo.txt': txtList(FOLLOWING, 9, { dateLabel: 'Fecha', userLabel: 'Nombre de usuario' })
+}, ok({ detectMin: 0.85, format: 'txt' }));
+
+add('txt_french.zip', 'zip', {
+  'Profil/Follower.txt': txtList(FOLLOWERS, 8, { dateLabel: 'Date', userLabel: "Nom d'utilisateur" }),
+  'Profil/Suivis.txt': txtList(FOLLOWING, 9, { dateLabel: 'Date', userLabel: "Nom d'utilisateur" })
+}, ok({ detectMin: 0.85, format: 'txt' }));
+
+// A complete TXT download (8 or more .txt files) in an app language whose list file names the parser does not know.
+// The other files are fillers: only their names matter (AI-moji.txt, Hashtag.txt and Stickers.txt were the same in
+// both reports). Never guessed from content: "Lista de bloqueados.txt" has the same shape as a follower list.
+const otherTxt = (names) => Object.fromEntries(names.map((n) => [n, 'Date: 2023-01-01 00:00:00 UTC\nValue: x\n']));
+add('txt_full_one_name_unknown.zip', 'zip', {
+  'Profil/Follower.txt': txtList(FOLLOWERS, 8),
+  'Profil/Takip Edilen.txt': txtList(FOLLOWING, 9),
+  ...otherTxt(['Profil/Profile Info.txt', 'Profil/Block List.txt', 'Activity/Hashtag.txt', 'Activity/Searches.txt',
+    'Activity/Watch History.txt', 'Activity/Like List.txt', 'Comment/Comments.txt', 'Video/Videos.txt'])
+}, { error: { code: 'MISSING_LIST', params: { list: 'following', reason: 'txtNames' } }, detectMin: 0.6 });
+
+add('txt_full_no_name_known.zip', 'zip', {
+  'Perfil/Lista de seguidores.txt': txtList(FOLLOWERS, 8, { dateLabel: 'Fecha', userLabel: 'Nombre de usuario' }),
+  'Perfil/Lista de seguidos.txt': txtList(FOLLOWING, 9, { dateLabel: 'Fecha', userLabel: 'Nombre de usuario' }),
+  'Perfil/Lista de bloqueados.txt': txtList(['blocked_one'], 7, { dateLabel: 'Fecha', userLabel: 'Nombre de usuario' }),
+  ...otherTxt(['Perfil/Info.txt', 'Actividad/AI-moji.txt', 'Actividad/Stickers.txt', 'Actividad/Busquedas.txt',
+    'Actividad/Historial.txt', 'Comentarios/Comentarios.txt', 'Videos/Videos.txt'])
+}, { error: { code: 'MISSING_LIST', params: { list: 'followers', reason: 'txtNames' } } });
+
+// Ten text files without any TikTok marker: not called a TikTok download
+add('txt_many_unrelated.zip', 'zip',
+  Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`notes/chapter_${i + 1}.txt`, `Chapter ${i + 1}\n`])),
+  { error: { code: 'NO_RELEVANT_FILES', params: {} }, detectMax: 0.05 });
 
 // German-style labels the parser does not know by name ("Nutzername") → resolved structurally
 add('txt_unknown_labels.zip', 'zip', {

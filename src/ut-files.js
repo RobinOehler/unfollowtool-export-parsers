@@ -117,8 +117,9 @@
     return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   }
 
-  function corrupt(name) {
-    return new UTError('CORRUPT_ZIP', { name: name });
+  /** stage: where the reader gave up (anonymous diagnostics, e.g. for analytics; never shown). */
+  function corrupt(name, stage) {
+    return new UTError('CORRUPT_ZIP', { name: name, stage: stage });
   }
 
   var nativeSupport = null;
@@ -143,7 +144,7 @@
    */
   async function openZipNative(blob, label) {
     var size = blob.size;
-    if (size < 22) throw corrupt(label);
+    if (size < 22) throw corrupt(label, 'tiny');
 
     // End of central directory: in the last 22 + 65535 (max comment) bytes.
     var tailStart = Math.max(0, size - (22 + 0xFFFF));
@@ -153,7 +154,7 @@
     for (var i = tail.length - 22; i >= 0; i--) {
       if (tv.getUint32(i, true) === SIG_EOCD) { eocd = i; break; }
     }
-    if (eocd < 0) throw corrupt(label); // typically an interrupted download
+    if (eocd < 0) throw corrupt(label, 'noEnd'); // typically an interrupted download
 
     var count = tv.getUint16(eocd + 10, true);
     var cdSize = tv.getUint32(eocd + 12, true);
@@ -163,12 +164,12 @@
     // ZIP64: the locator sits directly before the classic EOCD record.
     var loc = eocd - 20;
     var isZip64 = loc >= 0 && tv.getUint32(loc, true) === SIG_EOCD64_LOCATOR;
-    if (!isZip64 && (cdSize === 0xFFFFFFFF || cdOffset === 0xFFFFFFFF)) throw corrupt(label);
+    if (!isZip64 && (cdSize === 0xFFFFFFFF || cdOffset === 0xFFFFFFFF)) throw corrupt(label, 'zip64Missing');
     if (isZip64) {
       var rec64At = Number(tv.getBigUint64(loc + 8, true));
       var rec64 = await readBytes(blob, rec64At, rec64At + 56, label);
       var rv = view(rec64);
-      if (rec64.length < 56 || rv.getUint32(0, true) !== SIG_EOCD64) throw corrupt(label);
+      if (rec64.length < 56 || rv.getUint32(0, true) !== SIG_EOCD64) throw corrupt(label, 'zip64Bad');
       count = Number(rv.getBigUint64(32, true));
       cdSize = Number(rv.getBigUint64(40, true));
       cdOffset = Number(rv.getBigUint64(48, true));
@@ -177,7 +178,7 @@
 
     // Data prepended to the archive (self-extractors) shifts every stored offset.
     var shift = cdEnd - (cdOffset + cdSize);
-    if (shift < 0 || cdOffset + shift + cdSize > size) throw corrupt(label);
+    if (shift < 0 || cdOffset + shift + cdSize > size) throw corrupt(label, 'dirRange');
 
     var cd = await readBytes(blob, cdOffset + shift, cdOffset + shift + cdSize, label);
     var cv = view(cd);
@@ -216,21 +217,21 @@
       }));
       p += 46 + nameLen + extraLen + commentLen;
     }
-    if (count > 0 && !entries.length) throw corrupt(label);
+    if (count > 0 && !entries.length) throw corrupt(label, 'dirEmpty');
     return entries;
   }
 
   function nativeEntry(blob, label, e) {
     /** The entry's stored (possibly compressed) bytes as a Blob slice. */
     async function stored() {
-      if (e.flags & 1) throw corrupt(label);                 // encrypted entry
-      if (e.method !== 0 && e.method !== 8) throw corrupt(label); // deflate64/bzip2/lzma: unsupported
+      if (e.flags & 1) throw corrupt(label, 'encrypted');     // encrypted entry
+      if (e.method !== 0 && e.method !== 8) throw corrupt(label, 'method' + Math.min(e.method, 999)); // deflate64/bzip2/lzma: unsupported
       var lh = await readBytes(blob, e.offset, e.offset + 30, label);
-      if (lh.length < 30 || view(lh).getUint32(0, true) !== SIG_LOCAL) throw corrupt(label);
+      if (lh.length < 30 || view(lh).getUint32(0, true) !== SIG_LOCAL) throw corrupt(label, 'localHeader');
       var lv = view(lh);
       var start = e.offset + 30 + lv.getUint16(26, true) + lv.getUint16(28, true);
       var data = blob.slice(start, start + e.compSize);
-      if (data.size !== e.compSize) throw corrupt(label);    // truncated archive
+      if (data.size !== e.compSize) throw corrupt(label, 'entryCut'); // truncated archive
       return data;
     }
 
@@ -238,13 +239,28 @@
     async function extract(as) {
       var data = await stored();
       if (e.method === 0) return as === 'blob' ? data : wrapRead(data.arrayBuffer(), label);
+      // The declared size was checked before; a crafted entry can still inflate far beyond it (ZIP bomb), so the
+      // inflated bytes are counted and the stream stops at the same limit instead of filling the memory first.
+      var limit = as === 'blob' ? MAX_NESTED_ZIP_BYTES : MAX_TEXT_BYTES;
+      var inflated = 0, tooLarge = false;
       try {
-        var out = new root.Response(data.stream().pipeThrough(new root.DecompressionStream('deflate-raw')));
+        var stream = data.stream().pipeThrough(new root.DecompressionStream('deflate-raw'));
+        if (typeof root.TransformStream === 'function') {
+          stream = stream.pipeThrough(new root.TransformStream({
+            transform: function (chunk, ctrl) {
+              inflated += chunk.byteLength;
+              if (inflated > limit) { tooLarge = true; throw new UTError('TOO_LARGE', { name: label }); }
+              ctrl.enqueue(chunk);
+            }
+          }));
+        }
+        var out = new root.Response(stream);
         return await (as === 'blob' ? out.blob() : out.arrayBuffer());
       } catch (err) {
+        if (tooLarge) throw new UTError('TOO_LARGE', { name: label });
         if (err && err.name === 'NotReadableError') throw new UTError('READ_FAILED', { name: label });
         if (isOutOfMemory(err)) throw new UTError('TOO_LARGE', { name: label });
-        throw corrupt(label);
+        throw corrupt(label, 'inflate');
       }
     }
 
@@ -288,7 +304,7 @@
     var buf = await wrapRead(blob.arrayBuffer(), label);
     var zip;
     try { zip = await JSZip.loadAsync(buf); } catch (e) {
-      throw isOutOfMemory(e) ? new UTError('TOO_LARGE', { name: label }) : corrupt(label);
+      throw isOutOfMemory(e) ? new UTError('TOO_LARGE', { name: label }) : corrupt(label, 'jszip');
     }
     var entries = [];
     zip.forEach(function (relPath, f) {
@@ -298,11 +314,11 @@
         size: null, // JSZip exposes no public uncompressed size
         bytes: function () {
           return f.async('uint8array').catch(function (e) {
-            throw isOutOfMemory(e) ? new UTError('TOO_LARGE', { name: label }) : corrupt(label);
+            throw isOutOfMemory(e) ? new UTError('TOO_LARGE', { name: label }) : corrupt(label, 'jszip');
           });
         },
         blob: function () {
-          return f.async('uint8array').then(function (u8) { return new root.Blob([u8]); }, function () { throw corrupt(label); });
+          return f.async('uint8array').then(function (u8) { return new root.Blob([u8]); }, function () { throw corrupt(label, 'jszip'); });
         }
       });
     });
@@ -361,9 +377,28 @@
       if (!UT.isUTError(err) || err.code !== 'CORRUPT_ZIP' || !nativeZipSupported()) throw err;
       var rescued = null;
       try { rescued = await openZipSalvage(blob, label); } catch (e) { rescued = null; }
-      if (!rescued || !rescued.some(function (e) { return !e.dir; })) throw err;
-      rescued.salvaged = true;
+      if (!rescued || !rescued.some(function (e) { return !e.dir; })) {
+        var other = await notAZip(blob);
+        if (other) throw new UTError('CORRUPT_ZIP', { name: label, reason: other, stage: other === 'htmlPage' ? 'html' : err.params.stage });
+        throw err;
+      }
+      rescued.salvaged = (err.params && err.params.stage) || 'unknown'; // why the intact reader gave up
       return rescued;
+    }
+  }
+
+  /**
+   * 'htmlPage' | 'notZip' | null for a file named .zip that isn't an archive at all, so a new attempt with the same
+   * file can't work: a web page saved under the export's name (a login or "link expired" page, which browsers save
+   * when the download link is opened without a valid session), or anything else without the ZIP signature.
+   */
+  async function notAZip(blob) {
+    try {
+      var head = await readBytes(blob, 0, Math.min(blob.size, 512), '');
+      if (/^[\ufeff\s]*<(!doctype\s+html|html|head|body|!--)/i.test(new TextDecoder('utf-8').decode(head))) return 'htmlPage';
+      return head[0] === 0x50 && head[1] === 0x4B ? null : 'notZip';
+    } catch (e) {
+      return null;
     }
   }
 
@@ -376,6 +411,10 @@
       // Give unusual-but-valid archives a second chance with JSZip; keep the original error
       // when that fails as well (or cannot run because of the size limit).
       if (!UT.isUTError(err) || err.code !== 'CORRUPT_ZIP' || blob.size > MAX_JSZIP_BYTES) throw err;
+      // JSZip needs the end of the archive as well and reads the whole file into memory first: for a cut-off
+      // download (or a big file on a phone) go straight to the salvage reader instead.
+      var stage = err.params && err.params.stage;
+      if (stage === 'noEnd' || stage === 'tiny' || (isMobileDevice() && blob.size > 300 * 1024 * 1024)) throw err;
       try { return await openZipJSZip(blob, label); } catch (e2) { throw err; }
     }
   }
@@ -389,6 +428,7 @@
     var sources = [];
     var skipped = [];
     var recovered = []; // ZIPs read by the rescue reader (their end was missing)
+    var recoveredStage = null; // why the normal reader rejected the first of them (diagnostics)
     var totalBytes = 0;
 
     /** Adds a file; a same-path/same-size duplicate (same export uploaded twice) is ignored. */
@@ -411,6 +451,7 @@
         totalBytes: totalBytes,
         skipped: skipped.slice(),
         recovered: recovered.slice(),
+        recoveredStage: recoveredStage,
         has: function (re) {
           return paths.filter(function (p) { re.lastIndex = 0; return re.test(p); });
         },
@@ -430,7 +471,7 @@
       add: add, build: build,
       source: function (name, size) { sources.push(name); totalBytes += size; },
       skip: function (name) { skipped.push(name); },
-      recover: function (name) { recovered.push(name); },
+      recover: function (name, stage) { recovered.push(name); if (!recoveredStage) recoveredStage = stage || null; },
       get size() { return map.size; }
     };
   }
@@ -449,7 +490,11 @@
   async function addZip(set, blob, label, sourceName, nested, backend, onProgress) {
     onProgress({ stage: 'zip', name: label });
     var entries = await openZip(blob, label, backend);
-    if (entries.salvaged) set.recover(label);
+    if (entries.salvaged && nested !== 'attachment') set.recover(label, entries.salvaged);
+    // A ZIP next to the export's own files is an attachment (a file sent in a DM, say), not the export: its damage
+    // must not fail the upload. Without own files it is the export, re-zipped ('wrapped').
+    var ownFiles = entries.some(function (x) { return !x.dir && TEXT_EXT.test(normalizePath(x.name) || ''); });
+    var before = set.size, innerError = null;
     for (var i = 0; i < entries.length; i++) {
       var e = entries[i];
       if (e.dir) continue;
@@ -458,11 +503,17 @@
       if (ZIP_EXT.test(path)) {
         if (nested) continue; // only one level of ZIP-in-ZIP
         if (e.size != null && e.size > MAX_NESTED_ZIP_BYTES) throw new UTError('TOO_LARGE', { name: path });
-        await addZip(set, await e.blob(), path, sourceName, true, backend, onProgress);
+        try {
+          await addZip(set, await e.blob(), path, sourceName, ownFiles ? 'attachment' : 'wrapped', backend, onProgress);
+        } catch (err) {
+          if (!UT.isUTError(err) || err.code !== 'CORRUPT_ZIP') throw err;
+          innerError = innerError || err;
+        }
       } else if (TEXT_EXT.test(path)) {
         set.add(path, e.size, e.bytes, sourceName);
       }
     }
+    if (innerError && set.size === before) throw innerError;
   }
 
   /**
@@ -501,9 +552,23 @@
     }
     if (!set.size && !sawZip) {
       var skippedName = set.build().skipped[0];
-      if (skippedName) throw new UTError('UNSUPPORTED_FILE', { name: skippedName });
+      if (skippedName) throw new UTError('UNSUPPORTED_FILE', { name: skippedName, reason: fileKind(skippedName) });
     }
     return set.build();
+  }
+
+  /**
+   * Fixed class of a file that can't be read (UNSUPPORTED_FILE reason; safe to log, unlike the name):
+   * media (photo/video: mostly a screenshot picked in Android's file dialog), pdf, doc, noExt, otherExt.
+   */
+  function fileKind(name) {
+    var m = /\.([a-z0-9]{1,5})$/i.exec(name || '');
+    if (!m) return 'noExt';
+    var ext = m[1].toLowerCase();
+    if (/^(jpe?g|png|heic|heif|webp|gif|bmp|avif|mp4|mov|3gp|webm|mkv|m4v)$/.test(ext)) return 'media';
+    if (ext === 'pdf') return 'pdf';
+    if (/^(docx?|xlsx?|odt|ods|rtf)$/.test(ext)) return 'doc';
+    return 'otherExt';
   }
 
   function readWhole(file) {

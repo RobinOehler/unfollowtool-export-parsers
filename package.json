@@ -1,6 +1,6 @@
 {
   "name": "unfollowtool-export-parsers",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Parse the official Instagram, TikTok, X (Twitter) and Facebook data exports into follower/following lists, in the browser or Node. No login, no API, no upload.",
   "license": "MIT",
   "author": "Robin Oehler (https://www.unfollowtool.com/about.html)",

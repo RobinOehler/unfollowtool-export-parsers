@@ -1,4 +1,6 @@
 'use strict';
+// UT_PERF_FACTOR=2 loosens the timing limits on a slow or busy machine (battery, heavy load).
+const PERF = Number(process.env.UT_PERF_FACTOR) || 1;
 /*
  * Unit tests for src/parsers/x.js (X/Twitter archive parser).
  * Fixtures: tests/fixtures/x (regenerate with `node tests/fixtures/x/generate.js`); expected.json
@@ -370,5 +372,5 @@ test('100k following / 60k followers: parse + views under 1.5 s', async () => {
   assert.equal(views[0].entries.length, 100000 - 33334);
   assert.equal(views[1].entries.length, 26666);
   assert.equal(views[2].entries.length, 33334);
-  assert.ok(ms < 1500, `took ${ms.toFixed(0)} ms`);
+  assert.ok(ms < 1500 * PERF, `took ${ms.toFixed(0)} ms`);
 });

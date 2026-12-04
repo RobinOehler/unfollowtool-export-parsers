@@ -17,6 +17,8 @@
  *   2020-22 friends_and_followers/{friends,removed_friends,friend_requests_sent,friend_requests_received,following,followers}.json
  *   2018-19 friends/friends.json {"friends"}, following_and_followers/{following,followers}.json {"following"}/{"followers"}
  *   HTML    same file names with .html; rows are div._a6-g (2022+) or div.uiBoxWhite with ._2lel/._2lem (older)
+ *           fb_2025_html_semantic.zip and fb_2025_html_h2.zip are ASSUMED markup (same classes on other tags), not
+ *           taken from a real export: replace them with a real anonymized sample when one exists.
  * Meta JSON escapes every UTF-8 byte as \u00XX ("mojibake"); fbJson() reproduces that exactly.
  * Facebook exports never contain usernames or profile URLs for people – only display names.
  */
@@ -50,12 +52,24 @@ const stringList = (names, step = 60, start = T0) =>
 
 const escHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
 
-/** 2022+ HTML list page. rows: [name, dateText] */
-function html2023(title, rows) {
-  const body = rows.map(([name, date]) =>
-    `<div class="pam _3-95 _2ph- _a6-g uiBoxWhite noborder"><div class="_3-95 _2pim _a6-h _a6-i">${escHtml(name)}</div>` +
-    '<div class="_3-95 _a6-p"><div><div></div><div></div></div></div>' +
-    `<div class="_3-94 _a6-o"><a href="#"><div class="_a72d">${escHtml(date)}</div></a></div></div>`).join('');
+const rowDiv = (name, date) =>
+  `<div class="pam _3-95 _2ph- _a6-g uiBoxWhite noborder"><div class="_3-95 _2pim _a6-h _a6-i">${escHtml(name)}</div>` +
+  '<div class="_3-95 _a6-p"><div><div></div><div></div></div></div>' +
+  `<div class="_3-94 _a6-o"><a href="#"><div class="_a72d">${escHtml(date)}</div></a></div></div>`;
+// ASSUMED markup, not from a real export: the row is a <section>, the name an <h2>, the date in a <footer>.
+const rowSemantic = (name, date) =>
+  `<section class="_3-95 _a6-g"><h2 class="_3-95 _2pim _a6-h _a6-i">${escHtml(name)}</h2>` +
+  '<div class="_3-95 _a6-p"><div><div></div></div></div>' +
+  `<footer class="_3-94 _a6-o"><div class="_a72d">${escHtml(date)}</div></footer></section>`;
+// ASSUMED markup, not from a real export: today's <div> row, but the name in an <h2>.
+const rowH2 = (name, date) =>
+  `<div class="pam _3-95 _2ph- _a6-g uiBoxWhite noborder"><h2 class="_3-95 _2pim _a6-h _a6-i">${escHtml(name)}</h2>` +
+  '<div class="_3-95 _a6-p"><div><div></div><div></div></div></div>' +
+  `<div class="_3-94 _a6-o"><a href="#"><div class="_a72d">${escHtml(date)}</div></a></div></div>`;
+
+/** 2022+ HTML list page. rows: [name, dateText]; row: markup of one row (default: the known <div> rows) */
+function html2023(title, rows, row = rowDiv) {
+  const body = rows.map(([name, date]) => row(name, date)).join('');
   return '<!DOCTYPE html><html><head><meta charset="utf-8" /><title>' + escHtml(title) + '</title>' +
     '<style>._a6-g{padding:8px}</style><base href="../../" /></head><body class="_5vb_ _2yq _a7o5">' +
     '<div class="clearfix _ikh"><div class="_4bl9"><div class="_li"><div class="_a705">' +
@@ -154,17 +168,22 @@ add('fb_2025_json.zip', {
 {
   // Current HTML-format export. Dates as Facebook prints them for an English account.
   const d = (i) => `Nov ${14 - (i % 9)}, 2023 10:13:20 pm`;
-  add('fb_2025_html.zip', {
-    'connections/friends/your_friends.html': html2023('Your friends', FRIENDS.map((n, i) => [n, i === 8 ? 'Oct 10, 2022 9:05:00 am' : d(i)])),
-    'connections/friends/removed_friends.html': html2023('Removed friends', [['Old Friend', 'Nov 1, 2023 8:00:00 am']]),
-    'connections/friends/sent_friend_requests.html': html2023('Sent friend requests', [['Pending Person', 'Nov 13, 2023 1:00:00 pm']]),
-    "connections/followers/who_you've_followed.html": html2023("Who you've followed", FOLLOWING.map((n, i) => [n, d(i)])),
-    'connections/followers/people_who_followed_you.html': html2023('People who followed you', FOLLOWERS.map((n, i) => [n, d(i)])),
+  const htmlExport = (row) => ({
+    'connections/friends/your_friends.html': html2023('Your friends', FRIENDS.map((n, i) => [n, i === 8 ? 'Oct 10, 2022 9:05:00 am' : d(i)]), row),
+    'connections/friends/removed_friends.html': html2023('Removed friends', [['Old Friend', 'Nov 1, 2023 8:00:00 am']], row),
+    'connections/friends/sent_friend_requests.html': html2023('Sent friend requests', [['Pending Person', 'Nov 13, 2023 1:00:00 pm']], row),
+    "connections/followers/who_you've_followed.html": html2023("Who you've followed", FOLLOWING.map((n, i) => [n, d(i)]), row),
+    'connections/followers/people_who_followed_you.html': html2023('People who followed you', FOLLOWERS.map((n, i) => [n, d(i)]), row),
     'index.html': '<html><body><a href="connections/friends/your_friends.html">Friends</a></body></html>',
-  }, {
+  });
+  const expectHtml = {
     detect: 'high', primary: 'notFollowingBack',
     views: { notFollowingBack: NFB, fans: FANS, mutual: MUTUAL, friends: 9, removedFriends: 1, sentRequests: 1, following: 9, followers: 4 },
-  });
+  };
+  add('fb_2025_html.zip', htmlExport(rowDiv), expectHtml);
+  // The same people in the two assumed markup variants (see rowSemantic / rowH2): same outcome expected.
+  add('fb_2025_html_semantic.zip', htmlExport(rowSemantic), expectHtml);
+  add('fb_2025_html_h2.zip', htmlExport(rowH2), expectHtml);
 }
 
 add('fb_2021_json.zip', {

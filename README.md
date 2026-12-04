@@ -10,7 +10,7 @@ These are the parsers behind [UnfollowTool](https://www.unfollowtool.com/), a fr
 - **Real-world formats:** every export generation we've seen, JSON and HTML, localized labels, numbered parts, re-zipped copies, BOMs, Meta's mojibake encoding.
 - **Safe output:** profile URLs are rebuilt from validated usernames/IDs only, never copied from the file.
 - **Fast:** 100k following / 60k followers parse in well under 1.5 s.
-- **Tested:** ~250 unit tests against generated fixtures that mirror real exports.
+- **Tested:** ~290 unit tests against generated fixtures that mirror real exports.
 
 ## Supported exports
 
@@ -89,9 +89,16 @@ Result = { platform, lists: { followers?, following?, friends?, …extra }, file
 View   = { id, entries, primary?, dateKey? }  // e.g. notFollowingBack (primary), fans, mutual, pendingRequests …
 ```
 
-**Errors** are thrown with a stable `code` (and `params`): `NO_RELEVANT_FILES`, `WRONG_PLATFORM {platform}`, `MISSING_LIST {list}`, `CORRUPT_FILE {file}`, `HTML_EXPORT_UNSUPPORTED` (Facebook HTML without usable lists), `EMPTY_LISTS`. With `ut-core.js` loaded they are `UT.UTError` instances, otherwise plain `Error`s with the same `code`/`params`.
+**Errors** are thrown with a stable `code` (and `params`): `NO_RELEVANT_FILES`, `WRONG_PLATFORM {platform}`, `MISSING_LIST {list, file?, reason?}`, `CORRUPT_FILE {file, reason?}`, `HTML_EXPORT_UNSUPPORTED` (Facebook HTML without usable lists), `EMPTY_LISTS`. With `ut-core.js` loaded they are `UT.UTError` instances, otherwise plain `Error`s with the same `code`/`params`. Optional `reason` values are fixed strings, never file content:
 
-**Security:** entry text is plain data (never HTML). URLs are only built as `https://<platform host>/<validated username or id>`; anything else gets `url: null`. `ut-core.js` also contains the CSV writer used by the site (RFC 4180, spreadsheet-formula neutralisation).
+- `MISSING_LIST` (Instagram): `file` names the missing file with the extension of the list that is there (`following.html` for an HTML export). TikTok: `reason: 'partialExport'` (the JSON was requested without the follow lists) or `'txtNames'` (a complete TXT download whose list files were not recognized by their translated names).
+- `CORRUPT_FILE` (Instagram): `reason: 'parseError' | 'emptyFile' | 'notList'`.
+
+**Partial results (Instagram):** a ZIP with followers but no following list resolves with the followers and the warning `LIST_MISSING {list, file}`. An upload with only optional lists (pending requests, recently unfollowed, …) resolves with just those lists and the warning `CORE_LISTS_MISSING`; `views()` then returns only the optional views, the first one primary. Whether to show such a result is the caller's decision.
+
+**`ut-files.js` errors:** `EMPTY_UPLOAD`, `UNSUPPORTED_FILE {name, reason}` (nothing readable was picked; `reason` is the file class `media` \| `pdf` \| `doc` \| `noExt` \| `otherExt`), `CORRUPT_ZIP {name, stage, reason?}` (`stage` says where the reader gave up, e.g. `noEnd` for a cut-off download; `reason: 'htmlPage'` for a web page saved under the export's name, `'notZip'` for another non-ZIP file), `TOO_LARGE {name}` (a text file over 256 MB or a nested ZIP over 2 GB, also when an entry inflates beyond its declared size), `READ_FAILED {name}`. A ZIP whose end is missing is read entry by entry where possible; the FileSet then lists it in `recovered` (with `recoveredStage`). A damaged ZIP next to the export's own files (an attachment) is skipped instead of failing the upload.
+
+**Security:** entry text is plain data (never HTML). Crafted files cannot freeze the tab: the HTML readers scan in linear time and ZIP entries stop inflating at the size limit (`tests/unit/security.test.js`). URLs are only built as `https://<platform host>/<validated username or id>`; anything else gets `url: null`. `ut-core.js` also contains the CSV writer used by the site (RFC 4180, spreadsheet-formula neutralisation).
 
 ## Tests
 

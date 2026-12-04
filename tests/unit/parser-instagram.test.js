@@ -1,4 +1,6 @@
 'use strict';
+// UT_PERF_FACTOR=2 loosens the timing limits on a slow or busy machine (battery, heavy load).
+const PERF = Number(process.env.UT_PERF_FACTOR) || 1;
 /**
  * Unit tests for src/parsers/instagram.js.
  * Fixtures: tests/fixtures/instagram (regenerate with `node tests/fixtures/instagram/generate.js`);
@@ -120,10 +122,12 @@ test('detect: Instagram exports score high, other platforms low', async () => {
     const fileSet = await load(name);
     const score = ig.detect(fileSet.paths);
     assert.ok(score >= 0 && score <= 1);
+    // Loose list files 0.6; a loose file that is no list 0; Instagram folders without the two lists 0.4.
+    const exact = { 'loose/': 0.6, 'loose_following/': 0.6, 'loose_followers_html/': 0.6,
+      'loose_side/': 0, 'loose_start_here/': 0, 'loose_side_unparsed/': 0, 'ig_legacy_2020_connections.zip': 0.5 };
     if (name.startsWith('foreign_')) assert.ok(score <= 0.05, name + ' scored ' + score);
-    else if (name === 'loose/') assert.equal(score, 0.6);
-    else if (name === 'ig_legacy_2020_connections.zip') assert.equal(score, 0.5);
-    else if (name === 'ig_no_relevant.zip') assert.ok(score > 0.2 && score < 0.5, name + ' scored ' + score);
+    else if (name in exact) assert.equal(score, exact[name], name);
+    else if (name === 'ig_no_relevant.zip' || name === 'ig_only_side_lists.zip') assert.ok(score > 0.2 && score < 0.5, name + ' scored ' + score);
     else assert.ok(score >= 0.9, name + ' scored ' + score);
   }
   assert.equal(ig.detect([]), 0);
@@ -205,6 +209,64 @@ test('views: set logic invariants and optional views only when non-empty', () =>
   v.following.entries.pop();
   assert.equal(result.lists.following.length, 3);
   assert.deepEqual(ig.views({ lists: {} }).map((x) => x.entries.length), [0, 0, 0, 0, 0]);
+});
+
+/* ------------------------------------------------------------------ optional lists only, single files */
+
+test('optional lists only: returned with CORE_LISTS_MISSING, views are the optional ones, first primary', async () => {
+  const result = await ig.parse(await load('loose_side/'));
+  assert.deepEqual(Object.keys(result.lists), ['pendingRequests']);
+  assert.deepEqual(result.warnings, [{ code: 'CORE_LISTS_MISSING', params: {} }]);
+  assert.deepEqual(ig.views(result).map((v) => [v.id, v.entries.length, !!v.primary]), [['pendingRequests', 2, true]]);
+
+  const zip = await ig.parse(await fromZip('ig_only_side_lists.zip'));
+  assert.equal(zip.lists.followers, undefined);
+  assert.equal(zip.lists.following, undefined);
+  assert.equal(zip.warnings[0].code, 'CORE_LISTS_MISSING');
+  const views = ig.views(zip);
+  assert.deepEqual(views.map((v) => v.id),
+    ['pendingRequests', 'recentlyUnfollowed', 'receivedRequests', 'closeFriends', 'restricted', 'blocked', 'removedSuggestions']);
+  assert.deepEqual(views.filter((v) => v.primary).map((v) => v.id), ['pendingRequests']);
+  // Nothing at all still yields the five (empty) comparison views; empty optional lists add none.
+  assert.deepEqual(ig.views({ lists: {} }).map((x) => x.id), ['notFollowingBack', 'fans', 'mutual', 'following', 'followers']);
+  assert.deepEqual(ig.views({ lists: { pendingRequests: [] } }).map((x) => x.entries.length), [0, 0, 0, 0, 0]);
+});
+
+test('optional lists only: empty or unreadable files stay NO_RELEVANT_FILES, another platform stays WRONG_PLATFORM', async () => {
+  const pending = fs.readFileSync(path.join(FIX, 'loose_side', 'pending_follow_requests.json'), 'utf8');
+  await rejectsWith(ig.parse(fromObject({ 'pending_follow_requests.json': JSON.stringify({ relationships_follow_requests_sent: [] }) })),
+    'NO_RELEVANT_FILES', {});
+  await rejectsWith(ig.parse(fromObject({ 'pending_follow_requests.json': '{"relationships_follow_requests_sent": [' })),
+    'NO_RELEVANT_FILES', {});
+  await rejectsWith(ig.parse(fromObject({ 'pending_follow_requests.json': pending, 'user_data_tiktok.json': '{}' })),
+    'WRONG_PLATFORM', { platform: 'tiktok' });
+  // A readable optional list next to a broken one is still a (partial) result.
+  const mixed = await ig.parse(fromObject({ 'pending_follow_requests.json': pending, 'close_friends.json': '{' }));
+  assert.deepEqual(mixed.warnings.map((w) => w.code), ['CORE_LISTS_MISSING', 'OPTIONAL_FILE_UNREADABLE']);
+  assert.equal(mixed.lists.pendingRequests.length, 2);
+});
+
+test('a missing list is named with the extension of the list that is there', async () => {
+  const html = fs.readFileSync(path.join(FIX, 'loose_followers_html', 'followers_1.html'), 'utf8');
+  const followingHtml = '<div><a href="https://www.instagram.com/_u/some.user">x</a><div>Jan 05, 2025 1:00 pm</div></div>';
+  await rejectsWith(ig.parse(fromObject({ 'followers_1.html': html })), 'MISSING_LIST', { list: 'following', file: 'following.html' });
+  await rejectsWith(ig.parse(fromObject({ 'following.html': followingHtml })), 'MISSING_LIST', { list: 'followers', file: 'followers_1.html' });
+  // Also for a ZIP (there the app adds its own explanation for a missing followers file).
+  await rejectsWith(ig.parse(fromObject({ 'connections/followers_and_following/following.html': followingHtml }, { sourceNames: ['export.zip'] })),
+    'MISSING_LIST', { list: 'followers', file: 'followers_1.html' });
+  // JSON wins when the list exists in both formats.
+  await rejectsWith(ig.parse(fromObject({ 'followers_1.html': html, 'followers_1.json': '[]' })),
+    'MISSING_LIST', { list: 'following', file: 'following.json' });
+  // A ZIP with followers only keeps its warning, now with the matching extension.
+  const partial = await ig.parse(fromObject({ 'connections/followers_and_following/followers_1.html': html }, { sourceNames: ['export.zip'] }));
+  assert.deepEqual(partial.warnings, [{ code: 'LIST_MISSING', params: { list: 'following', file: 'following.html' } }]);
+});
+
+test('legacy connections.json is not treated as "optional lists only"', async () => {
+  const result = await ig.parse(await fromZip('ig_legacy_2020_connections.zip'));
+  assert.deepEqual(result.warnings, []);
+  assert.equal(result.lists.followers.length, 8);
+  assert.equal(viewsById(result).notFollowingBack.entries.length, 4);
 });
 
 /* ------------------------------------------------------------------ HTML */
@@ -400,7 +462,7 @@ test('performance: 100k followers + 100k following parse and views in < 1.5 s', 
   assert.equal(v.notFollowingBack.entries.length, N / 2);
   assert.equal(v.mutual.entries.length, N / 2);
   assert.equal(v.fans.entries.length, N / 2);
-  assert.ok(ms < 1500, 'took ' + Math.round(ms) + ' ms');
+  assert.ok(ms < 1500 * PERF, 'took ' + Math.round(ms) + ' ms');
 });
 
 test('performance: 50k-entry HTML export parses in < 1.5 s', async () => {
@@ -416,7 +478,7 @@ test('performance: 50k-entry HTML export parses in < 1.5 s', async () => {
   const ms = performance.now() - t0;
   assert.equal(viewsById(result).notFollowingBack.entries.length, N / 2);
   assert.ok(result.lists.following.every((e) => e.ts !== null));
-  assert.ok(ms < 1500, 'took ' + Math.round(ms) + ' ms');
+  assert.ok(ms < 1500 * PERF, 'took ' + Math.round(ms) + ' ms');
 });
 
 /* ------------------------------------------------------------------ real export (local only) */
@@ -437,4 +499,19 @@ test('label_values records (2025+ optional lists) are read by value shape, not b
   assert.deepEqual(keys(result.lists.blocked), ['eve']);
   assert.equal(result.lists.pendingRequests.find((e) => e.key === 'carol').ts, TS * 1000);
   assertEntries(result.lists.pendingRequests);
+});
+
+test('unknown wrapper keys around list records are still read; non-list objects stay CORRUPT_FILE', async () => {
+  const rec = (u, ts) => ({ title: '', string_list_data: [{ href: `https://www.instagram.com/${u}`, value: u, timestamp: ts }] });
+  const dir = 'connections/followers_and_following/';
+  const result = await ig.parse(fromObject({
+    [dir + 'followers_1.json']: JSON.stringify({ followers_v2: [rec('alice', 1700000000), rec('bob', 1700000001)] }),
+    [dir + 'following.json']: JSON.stringify({ data: { following_list: [{ title: 'alice', string_list_data: [{ href: 'https://www.instagram.com/_u/alice', timestamp: 1700000002 }] }, rec('carol', 1700000003)] } }),
+  }));
+  assert.deepEqual(keys(result.lists.followers), ['alice', 'bob']);
+  assert.deepEqual(keys(result.lists.following), ['alice', 'carol']);
+  await rejectsWith(ig.parse(fromObject({
+    [dir + 'followers_1.json']: JSON.stringify({ something: { else: 1 } }),
+    [dir + 'following.json']: JSON.stringify([rec('carol', 1)]),
+  })), 'CORRUPT_FILE');
 });

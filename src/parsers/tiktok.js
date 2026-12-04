@@ -18,8 +18,10 @@
  *        JSON keys are English in every app language, so no localisation is needed there.
  *  TXT   Follower.txt / Following.txt in any folder ("Profile and Settings/", "Your Activity/",
  *        "Activity/", or none), legacy "Follower List.txt" / "Following List.txt", localized file
- *        names (Dutch "Volger.txt"/"Volgend.txt" is confirmed; other languages use TikTok's UI
- *        labels and are best effort), numbered parts ("Following_2.txt") are merged.
+ *        names (Dutch "Volger.txt"/"Volgend.txt" and Indonesian "Pengikut.txt"/"Mengikuti.txt" are confirmed; Spanish
+ *        "Seguidor.txt" and French "Suivis.txt" are confirmed by name from error reports, their content is assumed;
+ *        others use TikTok's UI labels and are best effort), numbered parts ("Following_2.txt") are merged.
+ *        Unknown file names are never guessed from their content: a block list has the same shape as a follower list.
  *        Blocks of "Date: …" + "Username: …" lines; labels may be localized ("Datum:",
  *        "Gebruikersnaam:") – unknown labels are resolved structurally (the date-valued label is
  *        the date, the single remaining label is the username). CRLF, BOM and files re-saved as
@@ -39,8 +41,11 @@
  * Errors: thrown as UT.UTError(code, params) when ut-core.js is loaded. Without it (Node unit
  * tests, or a page that forgot ut-core.js) a plain Error with name "UTError", .code and .params is
  * thrown, which is shape-compatible with UTError.
- *   NO_RELEVANT_FILES · WRONG_PLATFORM {platform} · MISSING_LIST {list} · CORRUPT_FILE {file} ·
+ *   NO_RELEVANT_FILES · WRONG_PLATFORM {platform} · MISSING_LIST {list, reason?} · CORRUPT_FILE {file} ·
  *   EMPTY_LISTS
+ *   MISSING_LIST reasons: "partialExport" = a JSON download without one or both lists (requested with only some
+ *   of the data); "txtNames" = a complete TXT download (8 or more .txt files) whose list files were not found by
+ *   name (TXT file names depend on the app language). No reason = a few hand-picked files with one list missing.
  * Warnings (Result.warnings): LIST_EMPTY {list} · ENTRIES_SKIPPED {list, count} ·
  *   MULTIPLE_EXPORTS {file}
  */
@@ -97,14 +102,20 @@
 
   // TXT list file names (lowercase, without extension and part suffix). English and Dutch are
   // confirmed from real exports; the others are TikTok's UI labels in the site's languages.
+  // Indonesian ("Pengikut"/"Mengikuti", folder "Profil dan Pengaturan") is confirmed from a real export (2026-10).
+  // "seguidor" (Spanish) and "suivis" (French): confirmed by error reports 2026-11-15 (es) and 2026-11-25 (fr).
   var TXT_FOLLOWERS = ['follower', 'followers', 'follower list', 'followers list', 'fans', 'fans list',
-    'volger', 'volgers', 'seguidores', 'abonn\u00E9s', 'abonnes', 'obserwuj\u0105cy', 'obserwujacy'];
+    'volger', 'volgers', 'seguidor', 'seguidores', 'abonn\u00E9s', 'abonnes', 'obserwuj\u0105cy', 'obserwujacy',
+    'pengikut', 'takip\u00E7iler', 'takipciler', 'ng\u01B0\u1EDDi theo d\u00F5i', '\u043F\u043E\u0434\u043F\u0438\u0441\u0447\u0438\u043A\u0438'];
   var TXT_FOLLOWING = ['following', 'following list', 'volgend', 'folge ich', 'gefolgt', 'siguiendo',
-    'seguindo', 'seguiti', 'abonnements', 'obserwowani', 'obserwowane'];
+    'seguindo', 'seguiti', 'suivis', 'abonnements', 'obserwowani', 'obserwowane',
+    'mengikuti', 'takip edilenler', '\u0111ang theo d\u00F5i', '\u043F\u043E\u0434\u043F\u0438\u0441\u043A\u0438'];
 
   // Returns 'followers' | 'following' | null for a TXT path.
   function txtListOf(p) {
-    var m = /^(.+?)(?:\s*\(\d+\)|[_\- ]\d+)?\.txt$/i.exec(baseName(p));
+    var base = baseName(p);
+    if (base.length > 255) return null; // no real file name is longer; keeps the pattern below linear on crafted names
+    var m = /^(.+?)(?:\s*\(\d+\)|[_\- ]\d+)?\.txt$/i.exec(base);
     if (!m) return null;
     var stem = m[1].normalize('NFC').toLowerCase().replace(/[_\s]+/g, ' ').trim();
     if (TXT_FOLLOWERS.indexOf(stem) >= 0) return 'followers';
@@ -494,8 +505,9 @@
       warnings.push({ code: 'MULTIPLE_EXPORTS', params: { file: chosen.path } });
     }
 
-    if (chosen.lists.following === undefined) fail('MISSING_LIST', { list: 'following' });
-    if (chosen.lists.followers === undefined) fail('MISSING_LIST', { list: 'followers' });
+    // One list is in the file and the other is not: the download was requested with only some of the data.
+    if (chosen.lists.following === undefined) fail('MISSING_LIST', { list: 'following', reason: 'partialExport' });
+    if (chosen.lists.followers === undefined) fail('MISSING_LIST', { list: 'followers', reason: 'partialExport' });
 
     var res = { followers: null, following: null };
     ['followers', 'following'].forEach(function (list) {
@@ -516,9 +528,15 @@
     return max;
   }
 
-  async function parseTxtExport(fileSet, groups) {
-    if (!groups.following.length) fail('MISSING_LIST', { list: 'following' });
-    if (!groups.followers.length) fail('MISSING_LIST', { list: 'followers' });
+  // fullTxt: the upload is a complete TXT download, so a list that is not found was not recognized by its
+  // (translated) file name. A few hand-picked files keep the plain MISSING_LIST {list}.
+  function missingTxtList(list, fullTxt) {
+    return fail('MISSING_LIST', fullTxt ? { list: list, reason: 'txtNames' } : { list: list });
+  }
+
+  async function parseTxtExport(fileSet, groups, fullTxt) {
+    if (!groups.following.length) missingTxtList('following', fullTxt);
+    if (!groups.followers.length) missingTxtList('followers', fullTxt);
     var warnings = [];
     var res = {};
     for (var list of ['followers', 'following']) {
@@ -534,6 +552,11 @@
     }
     return { lists: res, files: groups.followers.concat(groups.following), warnings: warnings, owner: null };
   }
+
+  // A complete TXT download holds dozens of .txt files, a hand-picked upload a few.
+  var FULL_TXT_MIN = 8;
+  // Files of a TXT download whose names were the same (untranslated) in the Spanish and the French report.
+  var RE_TXT_MARKER = /(^|\/)(ai-moji|hashtag|stickers)\.txt$/i;
 
   // Prefer user_data_tiktok.json over user_data.json, then shallower paths.
   function rankJson(a, b) {
@@ -554,6 +577,8 @@
     var txtGroups = { followers: [], following: [] };
     paths.forEach(function (p) { var l = txtListOf(p); if (l) txtGroups[l].push(p); });
     var hasTxt = txtGroups.followers.length + txtGroups.following.length > 0;
+    var txtCount = paths.filter(function (p) { return /\.txt$/i.test(p); }).length;
+    var fullTxt = txtCount >= FULL_TXT_MIN;
 
     // A lone unrecognized .json (renamed or re-saved export) is content-sniffed as well.
     var jsonCandidates = jsonMain.length ? jsonMain
@@ -573,15 +598,22 @@
     }
     if (!out && hasTxt) {
       try {
-        out = await parseTxtExport(fileSet, txtGroups);
+        out = await parseTxtExport(fileSet, txtGroups, fullTxt);
       } catch (e) {
         throw jsonError || e;
       }
     }
     if (!out) {
-      if (jsonMain.length) fail('MISSING_LIST', { list: 'following' });
+      // TikTok's JSON file without any follow list: requested with only some of the data.
+      if (jsonMain.length) fail('MISSING_LIST', { list: 'following', reason: 'partialExport' });
       var other = otherPlatform(paths) || otherFromContent;
       if (other) fail('WRONG_PLATFORM', { platform: other });
+      // A complete TXT download in an app language whose list file names are unknown here. Only with a TikTok
+      // marker, so that an arbitrary ZIP of text files stays NO_RELEVANT_FILES. (Without `out`, no TXT list
+      // was recognized: a recognized one either gives a result or throws above.)
+      if (fullTxt && paths.some(function (p) { return /tiktok/i.test(p) || RE_TXT_MARKER.test(p); })) {
+        fail('MISSING_LIST', { list: 'followers', reason: 'txtNames' });
+      }
       fail('NO_RELEVANT_FILES');
     }
 

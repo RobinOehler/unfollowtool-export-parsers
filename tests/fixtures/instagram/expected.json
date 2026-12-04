@@ -338,17 +338,47 @@
   "ig_broken_json.zip": {
     "error": "CORRUPT_FILE",
     "params": {
-      "file": "following.json"
+      "file": "following.json",
+      "reason": "parseError"
     }
   },
   "ig_wrong_structure.zip": {
     "error": "CORRUPT_FILE",
     "params": {
-      "file": "followers_1.json"
+      "file": "followers_1.json",
+      "reason": "notList"
     }
   },
   "ig_no_relevant.zip": {
     "error": "NO_RELEVANT_FILES"
+  },
+  "ig_only_side_lists.zip": {
+    "lists": {
+      "pendingRequests": 2,
+      "recentlyUnfollowed": 1,
+      "receivedRequests": 1,
+      "closeFriends": 1,
+      "blocked": 1,
+      "restricted": 1,
+      "removedSuggestions": 1
+    },
+    "views": {
+      "pendingRequests": 2,
+      "recentlyUnfollowed": 1,
+      "receivedRequests": 1,
+      "closeFriends": 1,
+      "blocked": 1,
+      "restricted": 1,
+      "removedSuggestions": 1
+    },
+    "owner": null,
+    "warnings": [
+      {
+        "code": "CORE_LISTS_MISSING",
+        "params": {}
+      }
+    ],
+    "toolError": "NO_RELEVANT_FILES"
   },
   "ig_broken_optional.zip": {
     "lists": {
@@ -411,5 +441,41 @@
     },
     "owner": null,
     "warnings": []
+  },
+  "loose_side/": {
+    "lists": {
+      "pendingRequests": 2
+    },
+    "views": {
+      "pendingRequests": 2
+    },
+    "owner": null,
+    "warnings": [
+      {
+        "code": "CORE_LISTS_MISSING",
+        "params": {}
+      }
+    ],
+    "toolError": "NO_RELEVANT_FILES"
+  },
+  "loose_following/": {
+    "error": "MISSING_LIST",
+    "params": {
+      "list": "followers",
+      "file": "followers_1.json"
+    }
+  },
+  "loose_followers_html/": {
+    "error": "MISSING_LIST",
+    "params": {
+      "list": "following",
+      "file": "following.html"
+    }
+  },
+  "loose_start_here/": {
+    "error": "NO_RELEVANT_FILES"
+  },
+  "loose_side_unparsed/": {
+    "error": "NO_RELEVANT_FILES"
   }
 }

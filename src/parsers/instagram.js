@@ -37,8 +37,17 @@
  * tests) a plain Error with name "UTError", .code and .params is thrown (shape-compatible).
  *   NO_RELEVANT_FILES · WRONG_PLATFORM {platform} · MISSING_LIST {list, file} ·
  *   CORRUPT_FILE {file} · EMPTY_LISTS
+ *   (MISSING_LIST.file names the missing file with the extension of the list that is there:
+ *   a loose followers_1.html asks for following.html.)
  * Warnings (Result.warnings): LIST_EMPTY {list} · MISSING_PARTS {list, parts} ·
- *   MULTIPLE_EXPORTS {file} · OPTIONAL_FILE_UNREADABLE {file}
+ *   MULTIPLE_EXPORTS {file} · OPTIONAL_FILE_UNREADABLE {file} · LIST_MISSING {list, file}
+ *   (a ZIP with followers but no following file) · CORE_LISTS_MISSING (see below)
+ *
+ * Partial results: an upload that holds only optional lists (no followers, no following, no
+ * connections.json) resolves with just those lists and the warning CORE_LISTS_MISSING; views() then
+ * returns only the optional views, the first one primary. Whether such a result is shown is the
+ * caller's decision (unfollowtool.com shows it only on a page that asks for one of these views). When
+ * none of the optional lists has an entry the upload stays NO_RELEVANT_FILES.
  */
 (function (root, factory) {
   'use strict';
@@ -246,6 +255,30 @@
         found = found ? found.concat(data[k]) : data[k];
       }
     });
+    return found || recordArraysIn(data, 2);
+  }
+
+  /** A record as Instagram writes it in list files, whatever the wrapper around it is called. */
+  function looksLikeRecord(x) {
+    return !!x && typeof x === 'object' && !Array.isArray(x) &&
+      (Array.isArray(x.string_list_data) || Array.isArray(x.label_values) ||
+        typeof x.href === 'string' || (typeof x.title === 'string' && 'timestamp' in x));
+  }
+
+  /**
+   * Fallback for wrapper keys we don't know yet (Meta renames them now and then): every array of
+   * record-like objects up to `depth` levels below the top. null when there is none.
+   */
+  function recordArraysIn(obj, depth) {
+    var found = null;
+    Object.keys(obj).forEach(function (k) {
+      var v = obj[k];
+      if (Array.isArray(v) && v.length && v.some(looksLikeRecord)) found = found ? found.concat(v) : v;
+      else if (depth > 1 && v && typeof v === 'object' && !Array.isArray(v)) {
+        var inner = recordArraysIn(v, depth - 1);
+        if (inner) found = found ? found.concat(inner) : inner;
+      }
+    });
     return found;
   }
 
@@ -299,8 +332,9 @@
 
   /* ------------------------------------------------------------------ HTML */
 
-  // Opening <a …> tags; quoted attribute values may contain ">".
-  var RE_ANCHOR = /<a\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+  // Opening <a …> tags; quoted attribute values may contain ">". No "<" inside a tag: otherwise a crafted file full of
+  // unclosed "<a " makes every match attempt scan to the end of the file (quadratic, the tab freezes).
+  var RE_ANCHOR = /<a\b((?:[^<>"']|"[^<"]*"|'[^<']*')*)>/gi;
   var RE_HREF = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
   var ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 
@@ -504,11 +538,13 @@
         addHtml(builder, text);
       } else {
         var data;
-        try { data = JSON.parse(text); } catch (e) { fail('CORRUPT_FILE', { file: baseName(f.path) }); }
+        try { data = JSON.parse(text); } catch (e) {
+          fail('CORRUPT_FILE', { file: baseName(f.path), reason: /\S/.test(text) ? 'parseError' : 'emptyFile' });
+        }
         var records = recordsOf(data);
         if (!records) {
           if (looksLikeFacebook(data)) fail('WRONG_PLATFORM', { platform: 'facebook' });
-          fail('CORRUPT_FILE', { file: baseName(f.path) });
+          fail('CORRUPT_FILE', { file: baseName(f.path), reason: 'notList' });
         }
         for (var r = 0; r < records.length; r++) addRecord(builder, records[r]);
       }
@@ -582,6 +618,7 @@
    * Parses an Instagram export. Resolves to a Result (README.md), rejects with a UTError.
    * followers and following are required; the optional lists appear in Result.lists only when
    * their file exists (an unreadable optional file becomes an OPTIONAL_FILE_UNREADABLE warning).
+   * Exception: an upload with optional lists only resolves with them and CORE_LISTS_MISSING.
    */
   async function parse(fileSet) {
     var paths = (fileSet && fileSet.paths) || [];
@@ -598,6 +635,9 @@
     });
     var hasFollowers = !!byList.followers;
     var hasFollowing = !!byList.following;
+    // Only optional lists (pending requests, recently unfollowed, …): they are returned on their own,
+    // with the warning CORE_LISTS_MISSING (see the header comment).
+    var sideOnly = !hasFollowers && !hasFollowing && !s.legacy.length && s.files.length > 0;
 
     if (!s.strong && s.other) fail('WRONG_PLATFORM', { platform: s.other });
     // Instagram-looking paths next to another platform's files: only the content can tell, so a
@@ -609,19 +649,22 @@
       lists = parseLegacy(await readText(fileSet, legacyPath), baseName(legacyPath));
       used.push(legacyPath);
     } else {
-      if (!hasFollowers && !hasFollowing) missing('NO_RELEVANT_FILES');
+      if (!hasFollowers && !hasFollowing && !sideOnly) missing('NO_RELEVANT_FILES');
+      // The missing file is named with the extension of the list that is there (HTML exports: following.html).
+      var haveFmt = sideOnly ? 'json' : (byList.followers || byList.following).some(function (f) { return f.fmt === 'json'; }) ? 'json' : 'html';
       // Followers alone still answer "who unfollowed me" (with a saved earlier result), so a missing following list
       // only warns. Without followers there is nothing useful to show (and a comparison would count everyone as lost).
       LISTS.forEach(function (def) {
-        if (!def.required || byList[def.id]) return;
+        if (sideOnly || !def.required || byList[def.id]) return;
+        var fileName = def.file.replace(/json$/, haveFmt);
         // Only for a ZIP that really lacks the file: a single loose followers file gets the error (and its
         // "Add the missing file" button) instead, because one more file gives the full comparison.
         var fromZip = (fileSet.sourceNames || []).some(function (n) { return /\.zip$/i.test(n); });
         if (def.id === 'following' && hasFollowers && !s.other && fromZip) {
-          warnings.push({ code: 'LIST_MISSING', params: { list: 'following', file: def.file } });
+          warnings.push({ code: 'LIST_MISSING', params: { list: 'following', file: fileName } });
           return;
         }
-        missing('MISSING_LIST', { list: def.id, file: def.file });
+        missing('MISSING_LIST', { list: def.id, file: fileName });
       });
 
       for (var i = 0; i < LISTS.length; i++) {
@@ -655,7 +698,11 @@
 
     var followers = lists.followers || [];
     var following = lists.following || [];
-    if (!followers.length && !following.length) fail('EMPTY_LISTS');
+    if (sideOnly) {
+      // Empty or unreadable optional files alone are no result.
+      if (!Object.keys(lists).some(function (k) { return lists[k].length; })) fail('NO_RELEVANT_FILES');
+      warnings.unshift({ code: 'CORE_LISTS_MISSING', params: {} });
+    } else if (!followers.length && !following.length) fail('EMPTY_LISTS');
     ['followers', 'following'].forEach(function (list) {
       if (lists[list] && !lists[list].length) warnings.push({ code: 'LIST_EMPTY', params: { list: list } });
     });
@@ -687,7 +734,8 @@
    * fans                       = followers − following  · dateKey followsYouSince
    * mutual                     = following ∩ followers  · dateKey friendsSince (later of both follows)
    * following / followers      = the full lists
-   * + the OPTIONAL_VIEWS present in the export (entries as exported).
+   * + the OPTIONAL_VIEWS present in the export (entries as exported). Without followers and following
+   *   only these are returned, the first one primary.
    */
   function views(result) {
     var lists = (result && result.lists) || {};
@@ -718,14 +766,17 @@
       { id: 'following', entries: following.slice(), dateKey: 'followedSince' },
       { id: 'followers', entries: followers.slice(), dateKey: 'followsYouSince' }
     ];
+    var extra = [];
     OPTIONAL_VIEWS.forEach(function (v) {
       var list = lists[v.id];
       if (!list || !list.length) return;
       var view = { id: v.id, entries: list.slice() };
       if (v.dateKey) view.dateKey = v.dateKey;
-      out.push(view);
+      extra.push(view);
     });
-    return out;
+    // Optional lists only (see parse): the comparison views would all be empty, so they are left out.
+    if (!lists.followers && !lists.following && extra.length) { extra[0].primary = true; return extra; }
+    return out.concat(extra);
   }
 
   return {

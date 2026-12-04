@@ -329,15 +329,20 @@ async function main() {
   await writeZip('ig_broken_json.zip', {
     [FF + 'followers_1.json']: followersFile(FOLLOWERS),
     [FF + 'following.json']: '{\n  "relationships_following": [\n    {\n      "title": "anna.schmidt",\n      "string_list_'
-  }, { error: 'CORRUPT_FILE', params: { file: 'following.json' } });
+  }, { error: 'CORRUPT_FILE', params: { file: 'following.json', reason: 'parseError' } });
   await writeZip('ig_wrong_structure.zip', {
     [FF + 'followers_1.json']: { error: 'Please try again later' },
     [FF + 'following.json']: followingFile(FOLLOWING)
-  }, { error: 'CORRUPT_FILE', params: { file: 'followers_1.json' } });
+  }, { error: 'CORRUPT_FILE', params: { file: 'followers_1.json', reason: 'notList' } });
   await writeZip('ig_no_relevant.zip', {
     'personal_information/personal_information/personal_information.json': personalInfo('demo.user'),
     'your_instagram_activity/messages/inbox/friend_123/message_1.json': { participants: [], messages: [] }
   }, { error: 'NO_RELEVANT_FILES' });
+  // Only the optional lists: the parser returns them with CORE_LISTS_MISSING. "toolError" is what the main tool page
+  // shows instead (unfollowtool.com accepts such a result only on a page whose initial view is one of these lists); the
+  // parser unit test ignores the key.
+  await writeZip('ig_only_side_lists.zip', optionalLists(),
+    { lists: ALL_OPTIONAL, views: ALL_OPTIONAL, owner: null, warnings: [{ code: 'CORE_LISTS_MISSING', params: {} }], toolError: 'NO_RELEVANT_FILES' });
 
   // A damaged optional file must not block the analysis.
   await writeZip('ig_broken_optional.zip', Object.assign(standard(), {
@@ -372,6 +377,20 @@ async function main() {
     'followers_1.json': followersFile(FOLLOWERS),
     'following.json': followingFile(FOLLOWING)
   }, { lists: { followers: 8, following: 10 }, views: BASE_EXPECT, owner: null, warnings: [] });
+  // One single file picked from the unzipped export.
+  const side = optionalLists('');
+  writeLoose('loose_side', { 'pending_follow_requests.json': side['pending_follow_requests.json'] },
+    { lists: { pendingRequests: 2 }, views: { pendingRequests: 2 }, owner: null, warnings: [{ code: 'CORE_LISTS_MISSING', params: {} }], toolError: 'NO_RELEVANT_FILES' });
+  writeLoose('loose_following', { 'following.json': followingFile(FOLLOWING) },
+    { error: 'MISSING_LIST', params: { list: 'followers', file: 'followers_1.json' } });
+  // The missing file is named with the extension of the file that is there.
+  writeLoose('loose_followers_html', { 'followers_1.html': htmlExport(enDate)[FF + 'followers_1.html'] },
+    { error: 'MISSING_LIST', params: { list: 'following', file: 'following.html' } });
+  writeLoose('loose_start_here', { 'start_here.html': htmlExport(enDate)['start_here.html'] }, { error: 'NO_RELEVANT_FILES' });
+  // A file of the lists' folder that the parser does not read.
+  writeLoose('loose_side_unparsed', {
+    'recent_follow_requests.html': htmlPage('Recent follow requests', [htmlFollower('pending.one', enDate(htmlDate(3, false)))])
+  }, { error: 'NO_RELEVANT_FILES' });
 
   fs.writeFileSync(path.join(OUT, 'expected.json'), JSON.stringify(expected, null, 2) + '\n');
   console.log('Instagram fixtures written to', path.relative(process.cwd(), OUT) || '.', '(' + Object.keys(expected).length + ' cases)');

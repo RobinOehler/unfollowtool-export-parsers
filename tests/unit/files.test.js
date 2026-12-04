@@ -152,6 +152,20 @@ test('normalizePath', () => {
   assert.equal(n(''), null);
 });
 
+test('unsupported single file carries a fixed file class as reason, never the name', async () => {
+  const reason = async (name, body) => {
+    try { await UT.files.fromFileList([new File([body || 'x'], name)]); } catch (e) { assert.equal(e.code, 'UNSUPPORTED_FILE'); return e.params.reason; }
+    assert.fail('no error for ' + name);
+  };
+  assert.equal(await reason('Screenshot_20261204-101500.jpg'), 'media');
+  assert.equal(await reason('IMG_1234.HEIC'), 'media');
+  assert.equal(await reason('VID_2026.mp4'), 'media');
+  assert.equal(await reason('doc.pdf', '%PDF-1.4'), 'pdf');
+  assert.equal(await reason('notes.docx'), 'doc');
+  assert.equal(await reason('archive.rar'), 'otherExt');
+  assert.equal(await reason('download', new Uint8Array([0xff, 0xd8, 0xff, 0xe0])), 'noExt');
+});
+
 test('errors: empty upload, unsupported file, corrupt ZIP, fake .zip, truncated ZIP', async () => {
   await rejectsCode(UT.files.fromFileList([]), 'EMPTY_UPLOAD');
   await rejectsCode(UT.files.fromFileList(null), 'EMPTY_UPLOAD');
@@ -167,12 +181,49 @@ test('errors: empty upload, unsupported file, corrupt ZIP, fake .zip, truncated 
   await rejectsCode(UT.files.fromFileList([new File([good.slice(0, 60)], 't.zip')]), 'CORRUPT_ZIP');
 });
 
+test('CORRUPT_ZIP names the cause: a saved web page, or the step where the reader gave up', async () => {
+  const params = async (p) => { try { await p; } catch (e) { return [e.code, e.params]; } assert.fail('expected a rejection'); };
+  for (const page of ['<!DOCTYPE html><html><body>Login</body></html>', '\ufeff\n  <html lang="en">expired</html>']) {
+    assert.deepEqual(await params(UT.files.fromFileList([new File([page], 'export.zip')])),
+      ['CORRUPT_ZIP', { name: 'export.zip', reason: 'htmlPage', stage: 'html' }]);
+  }
+  const [code, p] = await params(UT.files.fromFileList([new File(['{"not":"a zip"}'.repeat(10)], 'x.zip')]));
+  assert.equal(code, 'CORRUPT_ZIP');
+  assert.equal(p.reason, 'notZip');
+  assert.equal(p.stage, 'noEnd');
+  // Starts like a ZIP: a damaged archive, so the "download again" message stays.
+  const [, cut] = await params(UT.files.fromFileList([new File(['PK\u0003\u0004 not really a zip'], 'y.zip')]));
+  assert.equal(cut.reason, undefined);
+});
+
+test('a damaged ZIP next to the export files is skipped; a damaged re-zipped export still fails', async () => {
+  const lists = { 'connections/followers_1.json': '[]', 'connections/following.json': '{}' };
+  for (const bad of [Buffer.from('abc'), Buffer.alloc(4000, 'x'), Buffer.from('<!DOCTYPE html><html></html>')]) {
+    const fs = await UT.files.fromFileList([await zipFile('export.zip', { ...lists, 'messages/attachment.zip': bad })]);
+    assert.deepEqual(fs.paths, Object.keys(lists));
+    assert.deepEqual(fs.recovered, []);
+  }
+  await rejectsCode(UT.files.fromFileList([await zipFile('wrap.zip', { 'inner.zip': Buffer.from('abc') })]), 'CORRUPT_ZIP');
+  await rejectsCode(UT.files.fromFileList([await zipFile('m.zip', { 'media/a.jpg': 'x', 'inner.zip': Buffer.from('abc') })]), 'CORRUPT_ZIP');
+});
+
+test('a cut-off ZIP counts as "incomplete download" only when it is the export, not an attachment', async () => {
+  const inner = new Uint8Array(await (await zipFile('i.zip', { 'a.json': '{"a":1}'.repeat(500) })).arrayBuffer());
+  const cut = Buffer.from(inner.slice(0, inner.length - 40));
+  const beside = await UT.files.fromFileList([await zipFile('o.zip', { 'b.json': '{}', 'x/att.zip': cut })]);
+  assert.deepEqual(beside.recovered, []);
+  const wrapped = await UT.files.fromFileList([await zipFile('o.zip', { 'export.zip': cut })]);
+  assert.deepEqual(wrapped.recovered, ['export.zip']);
+  assert.equal(wrapped.recoveredStage, 'noEnd');
+});
+
 test('a damaged deflate stream fails on read with CORRUPT_ZIP', async () => {
   const noisy = Array.from({ length: 4000 }, (_, i) => String.fromCharCode(97 + ((i * 7919) % 26))).join('');
   const bytes = new Uint8Array(await (await zipFile('d.zip', { 'a.json': JSON.stringify({ v: noisy }) })).arrayBuffer());
   for (let i = 60; i < 90; i++) bytes[i] ^= 0xff; // inside the compressed data of the only entry
   const fs = await UT.files.fromFileList([new File([bytes], 'd.zip')]);
   await rejectsCode(fs.read('a.json'), 'CORRUPT_ZIP');
+  await fs.read('a.json').catch((e) => assert.equal(e.params.stage, 'inflate'));
   await rejectsCode(fs.read('does/not/exist.json'), 'CORRUPT_FILE');
 });
 

@@ -271,7 +271,7 @@
   }
 
   function htmlText(fragment) {
-    return decodeEntities(fragment.replace(/<[^>]*>/g, ' '));
+    return decodeEntities(fragment.replace(/<[^<>]*>/g, ' '));
   }
 
   function hasClass(openTag, cls) {
@@ -282,7 +282,7 @@
 
   /** Text of the first <div> in `chunk` carrying one of the classes (or any div when classes is null). */
   function divText(chunk, classes) {
-    var re = /<div\b[^>]*>/gi, m;
+    var re = /<div\b[^<>]*>/gi, m;
     while ((m = re.exec(chunk))) {
       if (classes && !classes.some(function (c) { return hasClass(m[0], c); })) continue;
       var end = chunk.indexOf('</div>', re.lastIndex);
@@ -290,6 +290,57 @@
       if (text || classes) return text;
     }
     return '';
+  }
+
+  var VOID_TAGS = /^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/;
+
+  /**
+   * Text of the first element in `chunk`, of any tag, that carries one of the classes: from its opening tag to the
+   * first closing tag of the same name (for the known <div> markup the same text as divText). '' when there is none.
+   */
+  function classText(chunk, classes) {
+    var re = /<([a-z][a-z0-9]*)\b[^<>]*>/gi, m;
+    while ((m = re.exec(chunk))) {
+      var tag = m[1].toLowerCase();
+      if (VOID_TAGS.test(tag) || !classes.some(function (c) { return hasClass(m[0], c); })) continue;
+      var close = new RegExp('</' + tag + '\\s*>', 'ig'); // tag is [a-z][a-z0-9]*, safe in a pattern
+      close.lastIndex = re.lastIndex;
+      var end = close.exec(chunk);
+      return htmlText(chunk.slice(re.lastIndex, end ? end.index : chunk.length)).replace(/\s+/g, ' ').trim();
+    }
+    return '';
+  }
+
+  /**
+   * Removes <script>, <style> and <head> blocks. Written as a scan instead of one lazy regex: a crafted file with many
+   * unclosed "<script" would make every match attempt run to the end of the file (quadratic, the tab freezes).
+   * An unclosed block is left in place, as the old regex did.
+   */
+  function stripBlocks(html) {
+    var open = /<(script|style|head)\b/gi, out = '', from = 0, unclosed = {}, m;
+    while ((m = open.exec(html))) {
+      var tag = m[1].toLowerCase();
+      if (unclosed[tag]) continue;
+      var close = new RegExp('</' + tag + '\\s*>', 'ig'); // tag is one of three fixed names
+      close.lastIndex = open.lastIndex;
+      var end = close.exec(html);
+      if (!end) { unclosed[tag] = true; continue; } // no closing tag later in the file: none for any later opening either
+      out += html.slice(from, m.index);
+      from = close.lastIndex;
+      open.lastIndex = from;
+    }
+    return out + html.slice(from);
+  }
+
+  /** Calls fn with the content of every <li>…</li> (non-overlapping, in order); linear, unlike a lazy regex. */
+  function eachLi(html, fn) {
+    var open = /<li\b[^<>]*>/gi, close = /<\/li>/gi, m, end;
+    while ((m = open.exec(html))) {
+      close.lastIndex = open.lastIndex;
+      if (!(end = close.exec(html))) return; // no closing tag later: none for any later item either
+      fn(html.slice(open.lastIndex, end.index));
+      open.lastIndex = close.lastIndex;
+    }
   }
 
   /** Splits a document into row chunks starting at every opening tag that satisfies isRow. */
@@ -305,27 +356,29 @@
    * Facebook HTML exports:
    *   2022+  <div class="… _a6-g uiBoxWhite …"><div class="… _a6-h …">Name</div>…<div class="… _a6-o">Date</div></div>
    *   ≤2021  <div class="… uiBoxWhite …"><div class="… _2lel">Name</div><div class="… _2lem">Date</div></div>
+   * Assumed, not verified against a real export (all HTML uploads of 2026-11 failed, no sample exists): the same
+   * classes on other tags, e.g. <section class="… _a6-g"><h2 class="… _a6-h …">Name</h2>…<footer class="… _a6-o">.
+   * So the row (_a6-g) may be a div, section, article, li or tr, and name and date are read from the first element
+   * of any tag with their class. For the div markup above the result is the same as before.
    * Names are plain text; links in the page are navigation and are never used.
    */
   function parseHtmlList(html) {
-    var body = html.replace(/<(script|style|head)\b[\s\S]*?<\/\1\s*>/gi, '');
-    var divRe = function () { return /<div\b[^>]*>/gi; };
-    var chunks = rowChunks(body, divRe(), function (t) { return hasClass(t, '_a6-g'); });
-    if (!chunks.length) chunks = rowChunks(body, divRe(), function (t) { return hasClass(t, 'uiBoxWhite'); });
+    var body = stripBlocks(html);
+    var chunks = rowChunks(body, /<(?:div|section|article|li|tr)\b[^<>]*>/gi, function (t) { return hasClass(t, '_a6-g'); });
+    if (!chunks.length) chunks = rowChunks(body, /<div\b[^<>]*>/gi, function (t) { return hasClass(t, 'uiBoxWhite'); });
     var out = [];
     for (var i = 0; i < chunks.length; i++) {
       var chunk = chunks[i];
-      var name = divText(chunk, ['_a6-h', '_2lel']) || divText(chunk.replace(/^<div\b[^>]*>/i, ''), null);
+      var name = classText(chunk, ['_a6-h', '_2lel']) || divText(chunk.replace(/^<div\b[^<>]*>/i, ''), null);
       if (!name) continue;
-      out.push({ name: name, ts: parseHtmlDate(divText(chunk, ['_a6-o', '_2lem'])) });
+      out.push({ name: name, ts: parseHtmlDate(classText(chunk, ['_a6-o', '_2lem'])) });
     }
     if (!chunks.length) {
       // Very old/unknown markup: one person per list item.
-      var li = /<li\b[^>]*>([\s\S]*?)<\/li>/gi, m;
-      while ((m = li.exec(body))) {
-        var n = htmlText(m[1]).replace(/\s+/g, ' ').trim();
+      eachLi(body, function (inner) {
+        var n = htmlText(inner).replace(/\s+/g, ' ').trim();
         if (n) out.push({ name: n, ts: null });
-      }
+      });
     }
     return out;
   }
